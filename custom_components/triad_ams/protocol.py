@@ -15,6 +15,8 @@ Commands:
     0x30 treble   same encoding
     0x31 balance  same encoding, 0x18 = centre, above = right, below = left
     0x1A loudness on (GET 0x1A reads it: 'Get Out[n] Loudness status : On'), 0x1B loudness off (verified 2026-10-31)
+    0x10 stereo (GET 0x10 reads it: 'Get Out[n] Stereo Mono status : stereo'), 0x11 mono (verified 2026-12-30)
+    0x25..0x29 5-band PEQ gain (63 Hz, 250 Hz, 1 kHz, 4 kHz, 20 kHz), same encoding as bass/treble (verified 2026-12-30)
 Replies are plain text, null terminated. Output bytes are zero based (byte 0 = "Out[1]").
 """
 from __future__ import annotations
@@ -26,6 +28,8 @@ from itertools import pairwise
 PREFIX = bytes([0xFF, 0x55, 0x04, 0x03])
 GET_FLAG = 0xF5
 
+CMD_STEREO = 0x10
+CMD_MONO = 0x11
 CMD_VOL_DOWN = 0x16
 CMD_MUTE = 0x17
 CMD_UNMUTE = 0x18
@@ -35,6 +39,12 @@ CMD_VOLUME = 0x1E
 CMD_LOUDNESS_ON = 0x1A
 CMD_LOUDNESS_OFF = 0x1B
 
+CMD_PEQ_1 = 0x25
+CMD_PEQ_2 = 0x26
+CMD_PEQ_3 = 0x27
+CMD_PEQ_4 = 0x28
+CMD_PEQ_5 = 0x29
+
 CMD_BASS = 0x2F
 CMD_TREBLE = 0x30
 CMD_BALANCE = 0x31
@@ -42,6 +52,21 @@ CMD_BALANCE = 0x31
 # Tone controls (v0.2.0). Order is the order they are read and shown.
 EQ_KINDS = ("bass", "treble", "balance")
 EQ_COMMANDS = {"bass": CMD_BASS, "treble": CMD_TREBLE, "balance": CMD_BALANCE}
+PEQ_KINDS = ("eq_63hz", "eq_250hz", "eq_1khz", "eq_4khz", "eq_20khz")
+PEQ_COMMANDS = {
+    "eq_63hz": CMD_PEQ_1,
+    "eq_250hz": CMD_PEQ_2,
+    "eq_1khz": CMD_PEQ_3,
+    "eq_4khz": CMD_PEQ_4,
+    "eq_20khz": CMD_PEQ_5,
+}
+PEQ_BAND_NUMBERS = {
+    "eq_63hz": 1,
+    "eq_250hz": 2,
+    "eq_1khz": 3,
+    "eq_4khz": 4,
+    "eq_20khz": 5,
+}
 EQ_FLAT_BYTE = 0x18                     # 0 dB / centre
 EQ_MAX_BYTE = 0x30
 EQ_MIN_DB = -12.0
@@ -166,6 +191,22 @@ def loudness_frame(output: int, on: bool) -> bytes:
     return set_frame(CMD_LOUDNESS_ON if on else CMD_LOUDNESS_OFF, output, 1 if on else 0)
 
 
+def mono_get_frame(output: int) -> bytes:
+    return get_frame(CMD_STEREO, output)
+
+
+def mono_frame(output: int, mono: bool) -> bytes:
+    return set_frame(CMD_MONO if mono else CMD_STEREO, output, 1 if mono else 0)
+
+
+def peq_get_frame(kind: str, output: int) -> bytes:
+    return get_frame(PEQ_COMMANDS[kind], output)
+
+
+def peq_set_frame(kind: str, output: int, db: float) -> bytes:
+    return set_frame(PEQ_COMMANDS[kind], output, db_to_eq_byte(db))
+
+
 def db_to_eq_byte(db: float) -> int:
     """dB (-12..+12, 0.5 steps) -> amp byte. Out of range values are clamped."""
     db = max(EQ_MIN_DB, min(EQ_MAX_DB, float(db)))
@@ -197,6 +238,8 @@ _EQ = re.compile(r"Out\[(\d+)\]\s+(Bass|Treble|Balance)\s*:?\s*(?:to\s+)?(.+)", 
 _BAL = re.compile(r"Bal(?:ance)?\s*(Center|Centre|[LR])?\s*(-?\d+(?:\.\d+)?)?", re.I)
 _NUM = re.compile(r"-?\d+(?:\.\d+)?")
 _LOUD = re.compile(r"Out\[(\d+)\]\s+Loudness(?:\s+status)?\s*:?\s*(On|Off)\b", re.IGNORECASE)
+_MONO = re.compile(r"Out\[(\d+)\]\s+(?:Stereo\s+Mono\s+status\s*:\s*)?(stereo|mono)\b", re.IGNORECASE)
+_PEQ = re.compile(r"Out\[(\d+)\]\s+Band\s+(\d+)\s+Gain\s*:?\s*(?:to\s+)?(-?\d+(?:\.\d+)?)", re.IGNORECASE)
 _SET_VOL = re.compile(r"Out\[(\d+)\]\s+Output Volume to\s*(-?\d+(?:\.\d+)?)", re.I)
 
 
@@ -258,6 +301,25 @@ def parse_loudness(text: str, output: int | None = None) -> bool | None:
     if not match or not _for_output(match, output):
         return None
     return match.group(2).lower() == "on"
+
+
+def parse_mono(text: str, output: int | None = None) -> bool | None:
+    """'Get Out[2] Stereo Mono status : mono' (or 'Set Out[2] Stereo') -> True (mono) / False (stereo)."""
+    match = _MONO.search(text.replace("\x00", " "))
+    if not match or not _for_output(match, output):
+        return None
+    return match.group(2).lower() == "mono"
+
+
+def parse_peq(kind: str, text: str, output: int | None = None) -> float | None:
+    """'Get Out[2] Band 1 Gain : 3' (or 'Set Out[2] Band 1 Gain to -2') -> dB. None if not understood."""
+    band = PEQ_BAND_NUMBERS.get(kind)
+    if band is None:
+        return None
+    match = _PEQ.search(text.replace("\x00", " "))
+    if not match or int(match.group(2)) != band or not _for_output(match, output):
+        return None
+    return float(match.group(3))
 
 
 def is_error(text: str) -> bool:

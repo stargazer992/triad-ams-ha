@@ -219,9 +219,19 @@ class TriadClient:
         return replies
 
     def _learn_volume(self, frame: bytes, reply: str) -> None:
-        """A volume SET reply carries the exact dB of the value just written: remember it."""
-        if len(frame) != 7 or frame[4] != protocol.CMD_VOLUME:
+        """A volume (or limit) SET reply carries the exact dB of the value just written: remember it."""
+        if len(frame) != 7 or frame[3] != 0x03:
             return
-        parsed = protocol.parse_set_volume(reply)
-        if parsed and parsed[0] == frame[5] + 1:
-            self.curve.learn(frame[6], parsed[1])
+        out = frame[5] + 1
+        if frame[4] == protocol.CMD_VOLUME:
+            parsed = protocol.parse_set_volume(reply)
+            if parsed and parsed[0] == out:
+                self.curve.learn(frame[6], parsed[1])
+        elif frame[4] == protocol.CMD_MAX_VOLUME:
+            db = protocol.parse_max_volume(reply, out)
+            if db is not None:
+                self.curve.learn(frame[6], db)
+        elif frame[4] == protocol.CMD_TURN_ON_VOLUME:
+            db = protocol.parse_turn_on_volume(reply, out)
+            if db is not None:
+                self.curve.learn(frame[6], db)

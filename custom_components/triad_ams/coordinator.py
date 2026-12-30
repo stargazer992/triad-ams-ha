@@ -442,12 +442,15 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
             loud = await self.client.read_loudness(outputs)
             peq = await self.client.read_peq(outputs)
             mono = await self.client.read_mono(outputs)
+            freqs, qs = await self.client.read_peq_config(outputs)
+            max_vol, turn_on = await self.client.read_limits(outputs)
+            in_gains = await self.client.read_input_gains(sorted(self.inputs))
         except TriadError as err:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="amp_error", translation_placeholders={"error": str(err)}) from err
         missing = [out for out, state in states.items() if not state.complete]
         if missing:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="snapshot_incomplete", translation_placeholders={"outputs": str(missing)})
-        snap = {
+        snap: dict[str, Any] = {
             str(out): {
                 "source": state.source,
                 "volume_value": state.volume_value,
@@ -455,13 +458,20 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
                 "muted": state.muted,
                 **{kind: tones.get(out, {}).get(kind) for kind in protocol.EQ_KINDS},
                 **{kind: peq.get(out, {}).get(kind) for kind in protocol.PEQ_KINDS},
+                **{kind: freqs.get(out, {}).get(kind) for kind in protocol.PEQ_FREQ_KINDS},
+                **{kind: qs.get(out, {}).get(kind) for kind in protocol.PEQ_Q_KINDS},
                 "loudness": loud.get(out),
                 "mono": mono.get(out),
+                "max_volume": max_vol.get(out),
+                "turn_on_volume": turn_on.get(out),
             }
             for out, state in states.items()
         }
+        stored = dict(snap)
+        if in_gains:
+            stored["_inputs"] = {str(inp): val for inp, val in in_gains.items()}
         self._save_curve()
-        await self._store.async_save(snap)
+        await self._store.async_save(stored)
         return snap
 
     async def _seek_volume(self, out: int, db: float) -> None:
@@ -497,7 +507,7 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
         snap = await self._store.async_load()
         if not snap:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_snapshot")
-        outputs = sorted(int(key) for key in snap)
+        outputs = sorted(int(key) for key in snap if key.isdigit())
         for out in outputs:                                   # volume first: setting a volume also clears mute
             saved = snap[str(out)]
             if saved.get("volume_db") is not None:
@@ -518,11 +528,32 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
                 if saved.get(kind) is not None:
                     frames.append(protocol.peq_set_frame(kind, out, float(saved[kind])))
                     self.peq.setdefault(out, {})[kind] = protocol.snap_eq_db(float(saved[kind]))
+            for kind in protocol.PEQ_FREQ_KINDS:
+                if saved.get(kind) in protocol.PEQ_FREQS:
+                    frames.append(protocol.peq_freq_set_frame(kind, out, saved[kind]))
+                    self.peq_freq.setdefault(out, {})[kind] = saved[kind]
+            for kind in protocol.PEQ_Q_KINDS:
+                if saved.get(kind) in protocol.PEQ_QS:
+                    frames.append(protocol.peq_q_set_frame(kind, out, saved[kind]))
+                    self.peq_q.setdefault(out, {})[kind] = saved[kind]
             if saved.get("loudness") is not None:
                 frames.append(protocol.loudness_frame(out, bool(saved["loudness"])))
                 self.loudness[out] = bool(saved["loudness"])
             if saved.get("mono") is not None:
                 frames.append(protocol.mono_frame(out, bool(saved["mono"])))
                 self.mono[out] = bool(saved["mono"])
+            if saved.get("max_volume") is not None:
+                mv = int(saved["max_volume"])
+                frames.append(protocol.max_volume_set_frame(out, mv))
+                self.max_volume[out] = mv
+            if saved.get("turn_on_volume") is not None:
+                tv = int(saved["turn_on_volume"])
+                frames.append(protocol.turn_on_volume_set_frame(out, tv))
+                self.turn_on_volume[out] = tv
+        for inp_key, gain in (snap.get("_inputs") or {}).items():
+            if inp_key.isdigit() and gain is not None:
+                inp = int(inp_key)
+                frames.append(protocol.input_gain_set_frame(inp, float(gain)))
+                self.input_gains[inp] = protocol.snap_input_gain_db(float(gain))
         await self._send(frames, outputs)
         return len(outputs)

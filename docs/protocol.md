@@ -42,6 +42,21 @@ Outputs 11-24 are Audio Off, volume 0 (unused or not yet mapped). Input 5 = WiiM
 | Off | `FF 55 04 03 1B <out> 00` (or `FF 55 03 03 1B <out>`) | `Set Out[n] Loudness Off` |
 Both the 6- and 7-byte set forms worked; the integration sends the 7-byte form like every other SET. Outputs 1-10 all read Off on 2026-10-31; output 24 was left Off as found.
 
+## Stereo / Mono - verified on the real unit 2026-12-30 (output 24), used by v0.6.0
+| Function | Frame | Reply |
+|---|---|---|
+| Get | `FF 55 04 03 10 F5 <out>` | `Get Out[n] Stereo Mono status : stereo` / `... : mono` |
+| Stereo | `FF 55 04 03 10 <out> 00` | `Set Out[n] Stereo` |
+| Mono | `FF 55 04 03 11 <out> 01` | `Set Out[n] Mono` |
+
+## 5-band Parametric EQ (gain) - verified on the real unit 2026-12-30 (output 24), used by v0.6.0
+Default center frequencies (readable via `0x20..0x24`, Q via `0x2A..0x2E` = `0.7`): Band 1 = `63 Hz`, Band 2 = `250 Hz`, Band 3 = `1 kHz`, Band 4 = `4 kHz`, Band 5 = `20 kHz`.
+| Band | Get | Set | Reply |
+|---|---|---|---|
+| Band 1 (63 Hz) | `FF 55 04 03 25 F5 <out>` | `FF 55 04 03 25 <out> <val>` | `Get Out[n] Band 1 Gain : 0` / `Set Out[n] Band 1 Gain to 3` |
+| Band 2..5 | `... 26..29 ...` | `... 26..29 <out> <val>` | `Get Out[n] Band 2..5 Gain : ...` |
+`<val>` uses the exact same encoding as Bass/Treble (`0x00..0x30`, `0x18` = 0 dB, 0.5 dB per step, `-12..+12 dB`).
+
 ## Other frames seen in the AMS-16 driver (https://github.com/tim-weiler/triad-audio-matrix), NOT yet tested here
 Input gain `FF 55 04 02 04`; parametric EQ under prefix `FF 56`. On that driver volume is 0..0xA1 and Audio Off is source 16; on the 24x24 volume tops out at 100 and Audio Off is 24 (0x18).
 

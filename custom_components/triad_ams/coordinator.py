@@ -77,7 +77,9 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
         self.last_volume: dict[int, int] = {}          # output -> last volume above the floor, used by turn_on
         self.last_source: dict[int, int] = {}          # output -> last real source, used by turn_on
         self.eq: dict[int, dict[str, float | None]] = {}   # output -> {bass|treble|balance: dB}; read every EQ_POLL_SECONDS
+        self.peq: dict[int, dict[str, float | None]] = {}  # output -> {eq_63hz..eq_20khz: dB}; read with tone controls
         self.loudness: dict[int, bool | None] = {}       # output -> loudness on/off; read with the tone controls
+        self.mono: dict[int, bool | None] = {}           # output -> mono (True) / stereo (False); read with tone controls
         self._eq_next = 0.0                                 # monotonic time the next tone read is due
         self._store: Store = Store(hass, SNAPSHOT_STORAGE_VERSION, f"{SNAPSHOT_KEY}.{entry.entry_id}")
         self._curve_store: Store = Store(hass, 1, f"{VOLUME_CURVE_KEY}.{entry.entry_id}")
@@ -167,9 +169,10 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
         now = time.monotonic()
         if not force and now < self._eq_next:
             return
+        outputs = sorted(self.outputs)
         try:
-            fresh = await self.client.read_eq(sorted(self.outputs))
-            loud = await self.client.read_loudness(sorted(self.outputs))
+            fresh = await self.client.read_eq(outputs)
+            loud = await self.client.read_loudness(outputs)
         except TriadError as err:
             _LOGGER.debug("Tone read failed, keeping last values: %s", err)
             self._note_error("tone", err)
@@ -186,6 +189,25 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
         for out, value in loud.items():
             if value is not None or out not in self.loudness:
                 self.loudness[out] = value
+        try:
+            peq = await self.client.read_peq(outputs)
+            mono = await self.client.read_mono(outputs)
+        except TriadError as err:
+            _LOGGER.debug("PEQ/mono read failed, keeping last values: %s", err)
+            self._note_error("peq_mono", err)
+            self._eq_next = now + EQ_RETRY_SECONDS
+            return
+        for out, kinds in peq.items():
+            merged = dict(self.peq.get(out, {}))
+            for kind, value in kinds.items():
+                if value is not None:
+                    merged[kind] = value
+                else:
+                    merged.setdefault(kind, None)
+            self.peq[out] = merged
+        for out, value in mono.items():
+            if value is not None or out not in self.mono:
+                self.mono[out] = value
         self._eq_next = now + EQ_POLL_SECONDS
 
     def _remember(self, out: int, state: OutputState) -> None:
@@ -263,6 +285,21 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
         self.loudness[output] = on
         self.async_update_listeners()
 
+    async def async_set_mono(self, output: int, mono: bool) -> None:
+        self._require_control()
+        await self._write([protocol.mono_frame(output, mono)])
+        self.mono[output] = mono
+        self.async_update_listeners()
+
+    async def async_set_peq(self, output: int, kind: str, db: float) -> None:
+        if kind not in protocol.PEQ_KINDS:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unknown_tone", translation_placeholders={"kind": kind})
+        self._require_control()
+        value = protocol.snap_eq_db(db)
+        await self._write([protocol.peq_set_frame(kind, output, value)])
+        self.peq.setdefault(output, {})[kind] = value
+        self.async_update_listeners()
+
     def _on_frames(self, out: int, input_number: int) -> list[bytes]:
         frames = [protocol.source_frame(out, input_number)]
         if self._needs_volume(out):
@@ -322,6 +359,8 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
             states = await self.client.read_outputs(outputs)
             tones = await self.client.read_eq(outputs)
             loud = await self.client.read_loudness(outputs)
+            peq = await self.client.read_peq(outputs)
+            mono = await self.client.read_mono(outputs)
         except TriadError as err:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="amp_error", translation_placeholders={"error": str(err)}) from err
         missing = [out for out, state in states.items() if not state.complete]
@@ -334,7 +373,9 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
                 "volume_db": state.volume_db,
                 "muted": state.muted,
                 **{kind: tones.get(out, {}).get(kind) for kind in protocol.EQ_KINDS},
+                **{kind: peq.get(out, {}).get(kind) for kind in protocol.PEQ_KINDS},
                 "loudness": loud.get(out),
+                "mono": mono.get(out),
             }
             for out, state in states.items()
         }
@@ -392,8 +433,15 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
                 if saved.get(kind) is not None:
                     frames.append(protocol.eq_set_frame(kind, out, float(saved[kind])))
                     self.eq.setdefault(out, {})[kind] = protocol.snap_eq_db(float(saved[kind]))
+            for kind in protocol.PEQ_KINDS:
+                if saved.get(kind) is not None:
+                    frames.append(protocol.peq_set_frame(kind, out, float(saved[kind])))
+                    self.peq.setdefault(out, {})[kind] = protocol.snap_eq_db(float(saved[kind]))
             if saved.get("loudness") is not None:
                 frames.append(protocol.loudness_frame(out, bool(saved["loudness"])))
                 self.loudness[out] = bool(saved["loudness"])
+            if saved.get("mono") is not None:
+                frames.append(protocol.mono_frame(out, bool(saved["mono"])))
+                self.mono[out] = bool(saved["mono"])
         await self._send(frames, outputs)
         return len(outputs)

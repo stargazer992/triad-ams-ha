@@ -158,11 +158,29 @@
       },
       "balance": {
         "name": "Balance"
+      },
+      "eq_63hz": {
+        "name": "EQ 63 Hz"
+      },
+      "eq_250hz": {
+        "name": "EQ 250 Hz"
+      },
+      "eq_1khz": {
+        "name": "EQ 1 kHz"
+      },
+      "eq_4khz": {
+        "name": "EQ 4 kHz"
+      },
+      "eq_20khz": {
+        "name": "EQ 20 kHz"
       }
     },
     "switch": {
       "loudness": {
         "name": "Loudness"
+      },
+      "mono": {
+        "name": "Mono"
       }
     }
   },

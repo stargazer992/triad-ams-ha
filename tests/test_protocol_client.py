@@ -216,3 +216,31 @@ def test_loudness_frames_and_replies():
     tool = _rollback_tool(0)
     assert tool.parse_loudness("Get Out[24] Loudness status : On") is True
     assert tool.parse_loudness("Command error") is None
+
+
+def test_mono_and_peq_frames_and_replies():
+    assert protocol.mono_get_frame(24) == bytes.fromhex("ff55040310f517")
+    assert protocol.mono_frame(24, True) == bytes.fromhex("ff550403111701")
+    assert protocol.mono_frame(24, False) == bytes.fromhex("ff550403101700")
+    assert protocol.parse_mono("Get Out[24] Stereo Mono status : mono", 24) is True
+    assert protocol.parse_mono("Get Out[24] Stereo Mono status : stereo", 24) is False
+    assert protocol.parse_mono("Set Out[24] Mono", 24) is True
+    assert protocol.parse_mono("Set Out[24] Stereo", 24) is False
+    assert protocol.parse_mono("Get Out[3] Stereo Mono status : mono", 24) is None
+
+    assert protocol.peq_get_frame("eq_63hz", 1) == bytes.fromhex("ff55040325f500")
+    assert protocol.peq_set_frame("eq_250hz", 1, -2.0) == bytes.fromhex("ff550403260014")
+    assert protocol.parse_peq("eq_63hz", "Get Out[1] Band 1 Gain : 3", 1) == 3.0
+    assert protocol.parse_peq("eq_250hz", "Set Out[1] Band 2 Gain to -1.5", 1) == -1.5
+    assert protocol.parse_peq("eq_63hz", "Get Out[1] Band 2 Gain : 3", 1) is None
+
+
+async def test_mono_and_peq_roundtrip(amp):
+    client = TriadClient("127.0.0.1", amp.port)
+    assert await client.read_mono([1, 8]) == {1: False, 8: False}
+    await client.write([protocol.mono_frame(8, True), protocol.peq_set_frame("eq_63hz", 1, 2.5),
+                        protocol.peq_set_frame("eq_250hz", 1, -1.5)])
+    assert await client.read_mono([1, 8]) == {1: False, 8: True}
+    peq = await client.read_peq([1, 8])
+    assert peq[1]["eq_63hz"] == 2.5 and peq[1]["eq_250hz"] == -1.5 and peq[1]["eq_1khz"] == 0.0
+    assert peq[8]["eq_63hz"] == 0.0

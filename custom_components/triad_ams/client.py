@@ -132,6 +132,28 @@ class TriadClient:
         replies = await self._run([protocol.loudness_get_frame(out) for out in outputs])
         return {out: protocol.parse_loudness(reply, out) for out, reply in zip(outputs, replies, strict=True)}
 
+    async def read_mono(self, outputs: list[int]) -> dict[int, bool | None]:
+        """Stereo/mono (True = mono, False = stereo) of the given 1-based outputs in one session."""
+        replies = await self._run([protocol.mono_get_frame(out) for out in outputs])
+        return {out: protocol.parse_mono(reply, out) for out, reply in zip(outputs, replies, strict=True)}
+
+    async def read_peq(self, outputs: list[int]) -> dict[int, dict[str, float | None]]:
+        """Read 5-band PEQ gains (dB) of the given 1-based outputs in one session."""
+        frames: list[bytes] = []
+        owners: list[tuple[int, str]] = []
+        for out in outputs:
+            for kind in protocol.PEQ_KINDS:
+                frames.append(protocol.peq_get_frame(kind, out))
+                owners.append((out, kind))
+        replies = await self._run(frames)
+        result: dict[int, dict[str, float | None]] = {out: {} for out in outputs}
+        for (out, kind), reply in zip(owners, replies, strict=True):
+            value = protocol.parse_peq(kind, reply, out)
+            if value is None:
+                _LOGGER.debug("Unparsed %s reply for Out[%d]: %r", kind, out, reply)
+            result[out][kind] = value
+        return result
+
     async def write(self, frames: list[bytes]) -> list[str]:
         """Send set frames; raises TriadError if the amp answers 'Command error' or nothing."""
         replies = await self._run(frames, write=True)

@@ -50,7 +50,7 @@ async def test_monitor_mode_reads_and_never_writes(hass, amp):
     assert hass.states.get(_eid(hass, entry, 1)).state == "off"
     with pytest.raises(HomeAssistantError):
         await hass.services.async_call("media_player", "volume_set", {"entity_id": _eid(hass, entry, 5), "volume_level": 0.2}, blocking=True)
-    assert all(f[4] in (0x1D, 0x1E, 0x17, 0x2F, 0x30, 0x31, 0x1A) and f[5] == 0xF5 for f in amp.frames)    # only GET frames were ever sent
+    assert all(f[4] in (0x1D, 0x1E, 0x17, 0x2F, 0x30, 0x31, 0x1A, 0x10, 0x25, 0x26, 0x27, 0x28, 0x29) and f[5] == 0xF5 for f in amp.frames)    # only GET frames were ever sent
 
 
 async def test_control_mode_commands(hass, amp):
@@ -292,7 +292,7 @@ async def test_tone_sliders_read_and_set(hass, amp):
     bass = _nid(hass, entry, 5, "bass")
     assert hass.states.get(bass).state == "3.0"          # real value read at startup
     assert hass.states.get(_nid(hass, entry, 1, "balance")).state == "0.0"
-    assert len([s for s in hass.states.async_all("number")]) == 9    # 3 rooms x 3 controls
+    assert len([s for s in hass.states.async_all("number")]) == 24   # 3 rooms x (3 tone + 5 PEQ) controls
     assert bass == "number.kitchen_bass"                              # named after the room, like its media player
     await hass.services.async_call("number", "set_value", {"entity_id": bass, "value": -4}, blocking=True)
     assert amp.eq[(0x2F, 4)] == 0x18 - 8                 # amp holds -4 dB

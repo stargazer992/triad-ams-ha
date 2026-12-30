@@ -33,7 +33,9 @@ class FakeAmp:
         self.ignore_mute_after_source = 0.0               # seconds; a (un)mute this soon after a source change is acknowledged but ignored
         self._source_changed: dict[int, float] = {}
         self.eq = {(c, n): 0x18 for c in (0x2F, 0x30, 0x31) for n in range(24)}   # bass / treble / balance, 0x18 = flat
+        self.peq = {(c, n): 0x18 for c in (0x25, 0x26, 0x27, 0x28, 0x29) for n in range(24)}
         self.loudness = {n: False for n in range(24)}
+        self.mono = {n: False for n in range(24)}
         self.silent = False                                # True = accept but never answer
         self.garble: set[tuple[int, int]] = set()          # (cmd, zero based out) GETs answered with "Command error"
         self._server: asyncio.AbstractServer | None = None
@@ -81,8 +83,13 @@ class FakeAmp:
                 return f"Get Out[{n}] Mute status : " + ("mute" if self.muted[out] else "Unmute")
             if cmd in (0x2F, 0x30, 0x31):
                 return f"Get Out[{n}] {self._eq_name(cmd)} : {self._eq_text(cmd, self.eq[(cmd, out)])}"
+            if cmd in (0x25, 0x26, 0x27, 0x28, 0x29):
+                band = cmd - 0x24
+                return f"Get Out[{n}] Band {band} Gain : {self._eq_text(cmd, self.peq[(cmd, out)])}"
             if cmd == 0x1A:
                 return f"Get Out[{n}] Loudness status : " + ("On" if self.loudness[out] else "Off")
+            if cmd == 0x10:
+                return f"Get Out[{n}] Stereo Mono status : " + ("mono" if self.mono[out] else "stereo")
             return "Command error"
         value = frame[6] if len(frame) > 6 else 0
         if cmd in (0x2F, 0x30, 0x31):
@@ -90,6 +97,12 @@ class FakeAmp:
                 return "Command error"
             self.eq[(cmd, out)] = value
             return f"Set Out[{n}] {self._eq_name(cmd)} to {self._eq_text(cmd, value)}"
+        if cmd in (0x25, 0x26, 0x27, 0x28, 0x29):
+            if value > 0x30:
+                return "Command error"
+            band = cmd - 0x24
+            self.peq[(cmd, out)] = value
+            return f"Set Out[{n}] Band {band} Gain to {self._eq_text(cmd, value)}"
         if cmd == 0x1D:
             if value > 0x18:
                 return "Command error"
@@ -110,6 +123,9 @@ class FakeAmp:
         if cmd in (0x1A, 0x1B):
             self.loudness[out] = cmd == 0x1A
             return f"Set Out[{n}] Loudness " + ("On" if cmd == 0x1A else "Off")
+        if cmd in (0x10, 0x11):
+            self.mono[out] = cmd == 0x11
+            return f"Set Out[{n}] " + ("Mono" if cmd == 0x11 else "Stereo")
         if cmd == 0x16:
             self.volume[out] = max(0, self.volume[out] - 3)
             return f"Set Out[{n}] Volume -3db"

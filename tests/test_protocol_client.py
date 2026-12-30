@@ -244,3 +244,40 @@ async def test_mono_and_peq_roundtrip(amp):
     peq = await client.read_peq([1, 8])
     assert peq[1]["eq_63hz"] == 2.5 and peq[1]["eq_250hz"] == -1.5 and peq[1]["eq_1khz"] == 0.0
     assert peq[8]["eq_63hz"] == 0.0
+
+
+def test_extended_settings_frames_and_replies():
+    assert protocol.max_volume_get_frame(1) == bytes.fromhex("ff5504031ff500")
+    assert protocol.max_volume_set_frame(1, 50) == bytes.fromhex("ff5504031f0032")
+    assert protocol.turn_on_volume_get_frame(1) == bytes.fromhex("ff55040333f500")
+    assert protocol.turn_on_volume_set_frame(1, 10) == bytes.fromhex("ff55040333000a")
+    assert protocol.group_get_frame(1) == bytes.fromhex("ff55040332f500")
+    assert protocol.input_gain_get_frame(5) == bytes.fromhex("ff55040204f504")
+    assert protocol.input_gain_set_frame(5, 3.5) == bytes.fromhex("ff550402040407")
+    assert protocol.peq_freq_get_frame("eq_band1_freq", 1) == bytes.fromhex("ff55040320f500")
+    assert protocol.peq_freq_set_frame("eq_band1_freq", 1, "80 Hz") == bytes.fromhex("ff550403200006")
+    assert protocol.peq_q_get_frame("eq_band1_q", 1) == bytes.fromhex("ff5504032af500")
+    assert protocol.peq_q_set_frame("eq_band1_q", 1, "1") == bytes.fromhex("ff5504032a0005")
+    assert protocol.parse_max_volume("Get Out[1] Max Volume : -21.2", 1) == -21.2
+    assert protocol.parse_turn_on_volume("Get Out[1] Turn on Vol : -55.6", 1) == -55.6
+    assert protocol.parse_group("Get Out[1] Group : None", 1) == "None"
+    assert protocol.parse_input_gain("Get In[5] input gain : 3.5", 5) == 3.5
+    assert protocol.parse_peq_freq("eq_band1_freq", "Get Out[1] Band 1 Freq : 80 Hz", 1) == "80 Hz"
+    assert protocol.parse_peq_q("eq_band1_q", "Get Out[1] Band 1 Q : 0.7", 1) == "0.7"
+
+
+async def test_extended_settings_roundtrip(amp):
+    client = TriadClient("127.0.0.1", amp.port)
+    await client.write([
+        protocol.max_volume_set_frame(1, 50),
+        protocol.turn_on_volume_set_frame(1, 16),
+        protocol.peq_freq_set_frame("eq_band1_freq", 1, "80 Hz"),
+        protocol.peq_q_set_frame("eq_band1_q", 1, "2"),
+        protocol.input_gain_set_frame(5, 4.5),
+    ])
+    max_v, turn_v = await client.read_limits([1])
+    assert max_v[1] == 50 and turn_v[1] == 16
+    freqs, qs = await client.read_peq_config([1])
+    assert freqs[1]["eq_band1_freq"] == "80 Hz" and qs[1]["eq_band1_q"] == "2"
+    assert await client.read_groups([1]) == {1: "None"}
+    assert await client.read_input_gains([5]) == {5: 4.5}

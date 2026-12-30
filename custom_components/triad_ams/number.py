@@ -40,6 +40,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: TriadConfigEntry, async_
         for out in sorted(coordinator.outputs)
         for kind in protocol.PEQ_KINDS
     )
+    for out in sorted(coordinator.outputs):
+        entities.append(TriadMaxVolume(coordinator, entry, out))
+        entities.append(TriadTurnOnVolume(coordinator, entry, out))
+    for inp in sorted(coordinator.inputs):
+        entities.append(TriadInputGain(coordinator, entry, inp))
     async_add_entities(entities)
 
 
@@ -105,3 +110,105 @@ class TriadPeqBand(CoordinatorEntity[TriadCoordinator], NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         await self.coordinator.async_set_peq(self._output, self._kind, value)
+
+
+class TriadMaxVolume(CoordinatorEntity[TriadCoordinator], NumberEntity):
+    """Per-room hardware maximum volume cap (0..100%)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "max_volume"
+    _attr_mode = NumberMode.SLIDER
+    _attr_native_min_value = 0
+    _attr_native_max_value = protocol.VOLUME_MAX
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = "%"
+    _attr_icon = "mdi:volume-high"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: TriadCoordinator, entry: TriadConfigEntry, output: int) -> None:
+        super().__init__(coordinator)
+        self._output = output
+        self._attr_unique_id = f"{entry.entry_id}_out{output}_max_volume"
+        self._attr_device_info = room_device_info(coordinator, entry, output)
+
+    @property
+    def native_value(self) -> float | None:
+        val = self.coordinator.max_volume.get(self._output)
+        return float(val) if val is not None else None
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.native_value is not None
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_set_max_volume(self._output, int(round(value)))
+
+
+class TriadTurnOnVolume(CoordinatorEntity[TriadCoordinator], NumberEntity):
+    """Per-room hardware default turn-on volume (0..100%)."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "turn_on_volume"
+    _attr_mode = NumberMode.SLIDER
+    _attr_native_min_value = 0
+    _attr_native_max_value = protocol.VOLUME_MAX
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = "%"
+    _attr_icon = "mdi:volume-medium"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: TriadCoordinator, entry: TriadConfigEntry, output: int) -> None:
+        super().__init__(coordinator)
+        self._output = output
+        self._attr_unique_id = f"{entry.entry_id}_out{output}_turn_on_volume"
+        self._attr_device_info = room_device_info(coordinator, entry, output)
+
+    @property
+    def native_value(self) -> float | None:
+        val = self.coordinator.turn_on_volume.get(self._output)
+        return float(val) if val is not None else None
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.native_value is not None
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_set_turn_on_volume(self._output, int(round(value)))
+
+
+class TriadInputGain(CoordinatorEntity[TriadCoordinator], NumberEntity):
+    """Per-input hardware gain trim (0..+12 dB) attached to the Triad AMS hub device."""
+
+    _attr_has_entity_name = True
+    _attr_mode = NumberMode.SLIDER
+    _attr_native_min_value = protocol.INPUT_GAIN_MIN_DB
+    _attr_native_max_value = protocol.INPUT_GAIN_MAX_DB
+    _attr_native_step = 0.5
+    _attr_native_unit_of_measurement = "dB"
+    _attr_icon = "mdi:audio-input-stereo-minijack"
+    _attr_entity_category = EntityCategory.CONFIG
+
+    def __init__(self, coordinator: TriadCoordinator, entry: TriadConfigEntry, input_number: int) -> None:
+        super().__init__(coordinator)
+        self._input = input_number
+        label = coordinator.inputs.get(input_number, f"Input {input_number}")
+        self._attr_name = f"Input {input_number} ({label}) Gain"
+        self._attr_unique_id = f"{entry.entry_id}_in{input_number}_gain"
+        self._attr_device_info = DeviceInfo(
+            identifiers={(DOMAIN, entry.entry_id)},
+            name="Triad AMS",
+            manufacturer="Triad",
+            model="AMS audio matrix",
+            configuration_url=f"http://{entry.data[CONF_HOST]}",
+        )
+
+    @property
+    def native_value(self) -> float | None:
+        return self.coordinator.input_gains.get(self._input)
+
+    @property
+    def available(self) -> bool:
+        return super().available and self.native_value is not None
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_set_input_gain(self._input, value)

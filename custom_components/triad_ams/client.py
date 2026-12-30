@@ -154,6 +154,60 @@ class TriadClient:
             result[out][kind] = value
         return result
 
+    async def read_peq_config(self, outputs: list[int]) -> tuple[dict[int, dict[str, str | None]], dict[int, dict[str, str | None]]]:
+        """Read 5-band PEQ center frequencies and Q factors of the given outputs."""
+        frames: list[bytes] = []
+        owners: list[tuple[str, int, str]] = []
+        for out in outputs:
+            for kind in protocol.PEQ_FREQ_KINDS:
+                frames.append(protocol.peq_freq_get_frame(kind, out))
+                owners.append(("freq", out, kind))
+            for kind in protocol.PEQ_Q_KINDS:
+                frames.append(protocol.peq_q_get_frame(kind, out))
+                owners.append(("q", out, kind))
+        replies = await self._run(frames)
+        freqs: dict[int, dict[str, str | None]] = {out: {} for out in outputs}
+        qs: dict[int, dict[str, str | None]] = {out: {} for out in outputs}
+        for (section, out, kind), reply in zip(owners, replies, strict=True):
+            if section == "freq":
+                freqs[out][kind] = protocol.parse_peq_freq(kind, reply, out)
+            else:
+                qs[out][kind] = protocol.parse_peq_q(kind, reply, out)
+        return freqs, qs
+
+    async def read_limits(self, outputs: list[int]) -> tuple[dict[int, int | None], dict[int, int | None]]:
+        """Read Max Volume and Turn-on Volume (converted to 0..100 scale via VolumeCurve)."""
+        frames: list[bytes] = []
+        owners: list[tuple[str, int]] = []
+        for out in outputs:
+            frames.append(protocol.max_volume_get_frame(out))
+            owners.append(("max", out))
+            frames.append(protocol.turn_on_volume_get_frame(out))
+            owners.append(("turn_on", out))
+        replies = await self._run(frames)
+        max_vol: dict[int, int | None] = {out: None for out in outputs}
+        turn_on: dict[int, int | None] = {out: None for out in outputs}
+        for (which, out), reply in zip(owners, replies, strict=True):
+            if which == "max":
+                db = protocol.parse_max_volume(reply, out)
+                max_vol[out] = self.curve.to_value(db) if db is not None else None
+            else:
+                db = protocol.parse_turn_on_volume(reply, out)
+                turn_on[out] = self.curve.to_value(db) if db is not None else None
+        return max_vol, turn_on
+
+    async def read_groups(self, outputs: list[int]) -> dict[int, str | None]:
+        """Read hardware group assignment for each output."""
+        replies = await self._run([protocol.group_get_frame(out) for out in outputs])
+        return {out: protocol.parse_group(reply, out) for out, reply in zip(outputs, replies, strict=True)}
+
+    async def read_input_gains(self, inputs: list[int]) -> dict[int, float | None]:
+        """Read input gain (0..12 dB) for each configured 1-based input."""
+        if not inputs:
+            return {}
+        replies = await self._run([protocol.input_gain_get_frame(inp) for inp in inputs])
+        return {inp: protocol.parse_input_gain(reply, inp) for inp, reply in zip(inputs, replies, strict=True)}
+
     async def write(self, frames: list[bytes]) -> list[str]:
         """Send set frames; raises TriadError if the amp answers 'Command error' or nothing."""
         replies = await self._run(frames, write=True)
@@ -165,9 +219,19 @@ class TriadClient:
         return replies
 
     def _learn_volume(self, frame: bytes, reply: str) -> None:
-        """A volume SET reply carries the exact dB of the value just written: remember it."""
-        if len(frame) != 7 or frame[4] != protocol.CMD_VOLUME:
+        """A volume (or limit) SET reply carries the exact dB of the value just written: remember it."""
+        if len(frame) != 7 or frame[3] != 0x03:
             return
-        parsed = protocol.parse_set_volume(reply)
-        if parsed and parsed[0] == frame[5] + 1:
-            self.curve.learn(frame[6], parsed[1])
+        out = frame[5] + 1
+        if frame[4] == protocol.CMD_VOLUME:
+            parsed = protocol.parse_set_volume(reply)
+            if parsed and parsed[0] == out:
+                self.curve.learn(frame[6], parsed[1])
+        elif frame[4] == protocol.CMD_MAX_VOLUME:
+            db = protocol.parse_max_volume(reply, out)
+            if db is not None:
+                self.curve.learn(frame[6], db)
+        elif frame[4] == protocol.CMD_TURN_ON_VOLUME:
+            db = protocol.parse_turn_on_volume(reply, out)
+            if db is not None:
+                self.curve.learn(frame[6], db)

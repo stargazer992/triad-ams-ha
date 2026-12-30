@@ -169,12 +169,10 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
         now = time.monotonic()
         if not force and now < self._eq_next:
             return
+        outputs = sorted(self.outputs)
         try:
-            outputs = sorted(self.outputs)
             fresh = await self.client.read_eq(outputs)
             loud = await self.client.read_loudness(outputs)
-            peq = await self.client.read_peq(outputs)
-            mono = await self.client.read_mono(outputs)
         except TriadError as err:
             _LOGGER.debug("Tone read failed, keeping last values: %s", err)
             self._note_error("tone", err)
@@ -188,6 +186,17 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
                 else:
                     merged.setdefault(kind, None)
             self.eq[out] = merged
+        for out, value in loud.items():
+            if value is not None or out not in self.loudness:
+                self.loudness[out] = value
+        try:
+            peq = await self.client.read_peq(outputs)
+            mono = await self.client.read_mono(outputs)
+        except TriadError as err:
+            _LOGGER.debug("PEQ/mono read failed, keeping last values: %s", err)
+            self._note_error("peq_mono", err)
+            self._eq_next = now + EQ_RETRY_SECONDS
+            return
         for out, kinds in peq.items():
             merged = dict(self.peq.get(out, {}))
             for kind, value in kinds.items():
@@ -196,9 +205,6 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
                 else:
                     merged.setdefault(kind, None)
             self.peq[out] = merged
-        for out, value in loud.items():
-            if value is not None or out not in self.loudness:
-                self.loudness[out] = value
         for out, value in mono.items():
             if value is not None or out not in self.mono:
                 self.mono[out] = value

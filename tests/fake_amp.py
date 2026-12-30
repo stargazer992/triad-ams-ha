@@ -34,8 +34,18 @@ class FakeAmp:
         self._source_changed: dict[int, float] = {}
         self.eq = {(c, n): 0x18 for c in (0x2F, 0x30, 0x31) for n in range(24)}   # bass / treble / balance, 0x18 = flat
         self.peq = {(c, n): 0x18 for c in (0x25, 0x26, 0x27, 0x28, 0x29) for n in range(24)}
+        self.peq_freq = {
+            (c, n): default
+            for c, default in ((0x20, 5), (0x21, 11), (0x22, 17), (0x23, 23), (0x24, 30))
+            for n in range(24)
+        }
+        self.peq_q = {(c, n): 2 for c in (0x2A, 0x2B, 0x2C, 0x2D, 0x2E) for n in range(24)}
         self.loudness = {n: False for n in range(24)}
         self.mono = {n: False for n in range(24)}
+        self.max_volume = {n: 100 for n in range(24)}
+        self.turn_on_volume = {n: 10 for n in range(24)}
+        self.group = {n: "None" for n in range(24)}
+        self.input_gain = {n: 0 for n in range(24)}
         self.silent = False                                # True = accept but never answer
         self.garble: set[tuple[int, int]] = set()          # (cmd, zero based out) GETs answered with "Command error"
         self._server: asyncio.AbstractServer | None = None
@@ -63,7 +73,21 @@ class FakeAmp:
             await self._server.wait_closed()
 
     def reply(self, frame: bytes) -> str:
-        if len(frame) < 6 or frame[:4] != bytes([0xFF, 0x55, frame[2], 0x03]):
+        if len(frame) < 6 or frame[:2] != bytes([0xFF, 0x55]):
+            return "Command error"
+        if frame[3] == 0x02 and frame[4] == 0x04:
+            is_get = len(frame) == 7 and frame[5] == 0xF5
+            inp = frame[6] if is_get else frame[5]
+            if inp >= 24:
+                return "Command error"
+            if is_get:
+                return f"Get In[{inp + 1}] input gain : {self.input_gain[inp] / 2:g}"
+            val = frame[6] if len(frame) > 6 else 0
+            if val > 0x18:
+                return "Command error"
+            self.input_gain[inp] = val
+            return f"Set In[{inp + 1}] input gain : {val / 2:g}"
+        if frame[:4] != bytes([0xFF, 0x55, frame[2], 0x03]):
             return "Command error"
         cmd = frame[4]
         is_get = len(frame) == 7 and frame[5] == 0xF5
@@ -90,6 +114,18 @@ class FakeAmp:
                 return f"Get Out[{n}] Loudness status : " + ("On" if self.loudness[out] else "Off")
             if cmd == 0x10:
                 return f"Get Out[{n}] Stereo Mono status : " + ("mono" if self.mono[out] else "stereo")
+            if cmd == 0x1F:
+                return f"Get Out[{n}] Max Volume : {_fmt(_db(self.max_volume[out]))}"
+            if cmd == 0x33:
+                return f"Get Out[{n}] Turn on Vol : {_fmt(_db(self.turn_on_volume[out]))}"
+            if cmd == 0x32:
+                return f"Get Out[{n}] Group : {self.group[out]}"
+            if cmd in (0x20, 0x21, 0x22, 0x23, 0x24):
+                from custom_components.triad_ams.protocol import PEQ_FREQS
+                return f"Get Out[{n}] Band {cmd - 0x1F} Freq : {PEQ_FREQS[self.peq_freq[(cmd, out)]]}"
+            if cmd in (0x2A, 0x2B, 0x2C, 0x2D, 0x2E):
+                from custom_components.triad_ams.protocol import PEQ_QS
+                return f"Get Out[{n}] Band {cmd - 0x29} Q : {PEQ_QS[self.peq_q[(cmd, out)]]}"
             return "Command error"
         value = frame[6] if len(frame) > 6 else 0
         if cmd in (0x2F, 0x30, 0x31):
@@ -126,6 +162,28 @@ class FakeAmp:
         if cmd in (0x10, 0x11):
             self.mono[out] = cmd == 0x11
             return f"Set Out[{n}] " + ("Mono" if cmd == 0x11 else "Stereo")
+        if cmd == 0x1F:
+            if value > 100:
+                return "Command error"
+            self.max_volume[out] = value
+            return f"Set Out[{n}] Max Volume to {_fmt(_db(value))}"
+        if cmd == 0x33:
+            if value > 100:
+                return "Command error"
+            self.turn_on_volume[out] = value
+            return f"Set Out[{n}] Turn on Vol to {_fmt(_db(value))}"
+        if cmd in (0x20, 0x21, 0x22, 0x23, 0x24):
+            from custom_components.triad_ams.protocol import PEQ_FREQS
+            if value >= len(PEQ_FREQS):
+                return "Command error"
+            self.peq_freq[(cmd, out)] = value
+            return f"Set Out[{n}] Band {cmd - 0x1F} Freq to {PEQ_FREQS[value]}"
+        if cmd in (0x2A, 0x2B, 0x2C, 0x2D, 0x2E):
+            from custom_components.triad_ams.protocol import PEQ_QS
+            if value >= len(PEQ_QS):
+                return "Command error"
+            self.peq_q[(cmd, out)] = value
+            return f"Set Out[{n}] Band {cmd - 0x29} Q to {PEQ_QS[value]}"
         if cmd == 0x16:
             self.volume[out] = max(0, self.volume[out] - 3)
             return f"Set Out[{n}] Volume -3db"

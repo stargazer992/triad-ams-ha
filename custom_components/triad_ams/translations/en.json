@@ -173,6 +173,12 @@
       },
       "eq_20khz": {
         "name": "EQ 20 kHz"
+      },
+      "max_volume": {
+        "name": "Max volume"
+      },
+      "turn_on_volume": {
+        "name": "Turn-on volume"
       }
     },
     "switch": {
@@ -181,6 +187,43 @@
       },
       "mono": {
         "name": "Mono"
+      }
+    },
+    "select": {
+      "eq_band1_freq": {
+        "name": "EQ Band 1 frequency"
+      },
+      "eq_band2_freq": {
+        "name": "EQ Band 2 frequency"
+      },
+      "eq_band3_freq": {
+        "name": "EQ Band 3 frequency"
+      },
+      "eq_band4_freq": {
+        "name": "EQ Band 4 frequency"
+      },
+      "eq_band5_freq": {
+        "name": "EQ Band 5 frequency"
+      },
+      "eq_band1_q": {
+        "name": "EQ Band 1 Q"
+      },
+      "eq_band2_q": {
+        "name": "EQ Band 2 Q"
+      },
+      "eq_band3_q": {
+        "name": "EQ Band 3 Q"
+      },
+      "eq_band4_q": {
+        "name": "EQ Band 4 Q"
+      },
+      "eq_band5_q": {
+        "name": "EQ Band 5 Q"
+      }
+    },
+    "sensor": {
+      "hardware_group": {
+        "name": "Hardware group"
       }
     }
   },

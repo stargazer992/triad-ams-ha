@@ -78,8 +78,14 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
         self.last_source: dict[int, int] = {}          # output -> last real source, used by turn_on
         self.eq: dict[int, dict[str, float | None]] = {}   # output -> {bass|treble|balance: dB}; read every EQ_POLL_SECONDS
         self.peq: dict[int, dict[str, float | None]] = {}  # output -> {eq_63hz..eq_20khz: dB}; read with tone controls
+        self.peq_freq: dict[int, dict[str, str | None]] = {}  # output -> {eq_band1_freq..eq_band5_freq: '63 Hz'}
+        self.peq_q: dict[int, dict[str, str | None]] = {}     # output -> {eq_band1_q..eq_band5_q: '0.7'}
         self.loudness: dict[int, bool | None] = {}       # output -> loudness on/off; read with the tone controls
         self.mono: dict[int, bool | None] = {}           # output -> mono (True) / stereo (False); read with tone controls
+        self.max_volume: dict[int, int | None] = {}      # output -> 0..100
+        self.turn_on_volume: dict[int, int | None] = {}  # output -> 0..100
+        self.groups: dict[int, str | None] = {}          # output -> hardware group name ('None', etc.)
+        self.input_gains: dict[int, float | None] = {}   # input -> 0..12 dB
         self._eq_next = 0.0                                 # monotonic time the next tone read is due
         self._store: Store = Store(hass, SNAPSHOT_STORAGE_VERSION, f"{SNAPSHOT_KEY}.{entry.entry_id}")
         self._curve_store: Store = Store(hass, 1, f"{VOLUME_CURVE_KEY}.{entry.entry_id}")
@@ -208,6 +214,44 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
         for out, value in mono.items():
             if value is not None or out not in self.mono:
                 self.mono[out] = value
+        try:
+            freqs, qs = await self.client.read_peq_config(outputs)
+            max_vol, turn_on = await self.client.read_limits(outputs)
+            groups = await self.client.read_groups(outputs)
+            in_gains = await self.client.read_input_gains(sorted(self.inputs))
+        except TriadError as err:
+            _LOGGER.debug("Extended settings read failed, keeping last values: %s", err)
+            self._note_error("extended", err)
+            self._eq_next = now + EQ_RETRY_SECONDS
+            return
+        for out, kinds in freqs.items():
+            merged = dict(self.peq_freq.get(out, {}))
+            for kind, value in kinds.items():
+                if value is not None:
+                    merged[kind] = value
+                else:
+                    merged.setdefault(kind, None)
+            self.peq_freq[out] = merged
+        for out, kinds in qs.items():
+            merged = dict(self.peq_q.get(out, {}))
+            for kind, value in kinds.items():
+                if value is not None:
+                    merged[kind] = value
+                else:
+                    merged.setdefault(kind, None)
+            self.peq_q[out] = merged
+        for out, value in max_vol.items():
+            if value is not None or out not in self.max_volume:
+                self.max_volume[out] = value
+        for out, value in turn_on.items():
+            if value is not None or out not in self.turn_on_volume:
+                self.turn_on_volume[out] = value
+        for out, value in groups.items():
+            if value is not None or out not in self.groups:
+                self.groups[out] = value
+        for inp, value in in_gains.items():
+            if value is not None or inp not in self.input_gains:
+                self.input_gains[inp] = value
         self._eq_next = now + EQ_POLL_SECONDS
 
     def _remember(self, out: int, state: OutputState) -> None:
@@ -298,6 +342,43 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
         value = protocol.snap_eq_db(db)
         await self._write([protocol.peq_set_frame(kind, output, value)])
         self.peq.setdefault(output, {})[kind] = value
+        self.async_update_listeners()
+
+    async def async_set_peq_freq(self, output: int, kind: str, freq: str) -> None:
+        if kind not in protocol.PEQ_FREQ_KINDS or freq not in protocol.PEQ_FREQS:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unknown_tone", translation_placeholders={"kind": f"{kind}={freq}"})
+        self._require_control()
+        await self._write([protocol.peq_freq_set_frame(kind, output, freq)])
+        self.peq_freq.setdefault(output, {})[kind] = freq
+        self.async_update_listeners()
+
+    async def async_set_peq_q(self, output: int, kind: str, q: str) -> None:
+        if kind not in protocol.PEQ_Q_KINDS or q not in protocol.PEQ_QS:
+            raise HomeAssistantError(translation_domain=DOMAIN, translation_key="unknown_tone", translation_placeholders={"kind": f"{kind}={q}"})
+        self._require_control()
+        await self._write([protocol.peq_q_set_frame(kind, output, q)])
+        self.peq_q.setdefault(output, {})[kind] = q
+        self.async_update_listeners()
+
+    async def async_set_max_volume(self, output: int, value: int) -> None:
+        self._require_control()
+        val = max(0, min(protocol.VOLUME_MAX, int(round(value))))
+        await self._write([protocol.max_volume_set_frame(output, val)])
+        self.max_volume[output] = val
+        self.async_update_listeners()
+
+    async def async_set_turn_on_volume(self, output: int, value: int) -> None:
+        self._require_control()
+        val = max(0, min(protocol.VOLUME_MAX, int(round(value))))
+        await self._write([protocol.turn_on_volume_set_frame(output, val)])
+        self.turn_on_volume[output] = val
+        self.async_update_listeners()
+
+    async def async_set_input_gain(self, input_number: int, db: float) -> None:
+        self._require_control()
+        value = protocol.snap_input_gain_db(db)
+        await self._write([protocol.input_gain_set_frame(input_number, value)])
+        self.input_gains[input_number] = value
         self.async_update_listeners()
 
     def _on_frames(self, out: int, input_number: int) -> list[bytes]:

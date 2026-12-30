@@ -49,13 +49,21 @@ Both the 6- and 7-byte set forms worked; the integration sends the 7-byte form l
 | Stereo | `FF 55 04 03 10 <out> 00` | `Set Out[n] Stereo` |
 | Mono | `FF 55 04 03 11 <out> 01` | `Set Out[n] Mono` |
 
-## 5-band Parametric EQ (gain) - verified on the real unit 2026-12-30 (output 24), used by v0.6.0
-Default center frequencies (readable via `0x20..0x24`, Q via `0x2A..0x2E` = `0.7`): Band 1 = `63 Hz`, Band 2 = `250 Hz`, Band 3 = `1 kHz`, Band 4 = `4 kHz`, Band 5 = `20 kHz`.
-| Band | Get | Set | Reply |
+## 5-band Parametric EQ (gain, frequency, Q) - verified on the real unit 2026-12-30 (output 24), used by v0.6.0 / v0.7.0
+Default center frequencies: Band 1 = `63 Hz`, Band 2 = `250 Hz`, Band 3 = `1 kHz`, Band 4 = `4 kHz`, Band 5 = `20 kHz`; default Q = `0.7`.
+| Function | Get | Set | Reply |
 |---|---|---|---|
-| Band 1 (63 Hz) | `FF 55 04 03 25 F5 <out>` | `FF 55 04 03 25 <out> <val>` | `Get Out[n] Band 1 Gain : 0` / `Set Out[n] Band 1 Gain to 3` |
-| Band 2..5 | `... 26..29 ...` | `... 26..29 <out> <val>` | `Get Out[n] Band 2..5 Gain : ...` |
-`<val>` uses the exact same encoding as Bass/Treble (`0x00..0x30`, `0x18` = 0 dB, 0.5 dB per step, `-12..+12 dB`).
+| Band 1..5 Gain | `FF 55 04 03 25..29 F5 <out>` | `FF 55 04 03 25..29 <out> <0x00..0x30>` | `Get Out[n] Band 1 Gain : 0` / `Set Out[n] Band 1 Gain to 3` |
+| Band 1..5 Freq | `FF 55 04 03 20..24 F5 <out>` | `FF 55 04 03 20..24 <out> <0..30>` | `Get Out[n] Band 1 Freq : 63 Hz` (31 ISO 1/3-octave steps `20 Hz`..`20 kHz`) |
+| Band 1..5 Q | `FF 55 04 03 2A..2E F5 <out>` | `FF 55 04 03 2A..2E <out> <0..7>` | `Get Out[n] Band 1 Q : 0.7` (`0.5, 0.6, 0.7, 0.8, 0.9, 1, 2, 3`) |
+
+## Volume limits, hardware group, and input gain - verified on the real unit 2026-12-30 (output 24 / input 24), used by v0.7.0
+| Function | Get | Set | Reply |
+|---|---|---|---|
+| Max Volume | `FF 55 04 03 1F F5 <out>` | `FF 55 04 03 1F <out> <0..100>` | `Get Out[n] Max Volume : 0` / `Set Out[n] Max Volume to -21.2` |
+| Turn-on Volume | `FF 55 04 03 33 F5 <out>` | `FF 55 04 03 33 <out> <0..100>` | `Get Out[n] Turn on Vol : -55.6` / `Set Out[n] Turn on Vol to -55.6` |
+| Hardware Group | `FF 55 04 03 32 F5 <out>` | read-only | `Get Out[n] Group : None` |
+| Input Gain | `FF 55 04 02 04 F5 <in>` | `FF 55 04 02 04 <in> <0x00..0x18>` | `Get In[n] input gain : 0` (`0..+12 dB` in `0.5 dB` steps) |
 
 ## Other frames seen in the AMS-16 driver (https://github.com/tim-weiler/triad-audio-matrix), NOT yet tested here
 Input gain `FF 55 04 02 04`; parametric EQ under prefix `FF 56`. On that driver volume is 0..0xA1 and Audio Off is source 16; on the 24x24 volume tops out at 100 and Audio Off is 24 (0x18).

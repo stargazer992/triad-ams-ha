@@ -3,6 +3,20 @@
 Every release is a GitHub release (HACS installs from releases). The version lives in
 `custom_components/triad_ams/manifest.json`; commits that change it start with `vX.Y.Z:`.
 
+## v0.7.1 (2026-12-31)
+- A room, volume or tone change made while the 5-minute settings read is running no longer jumps back to its old
+  value until the next poll.
+- `restore_snapshot` puts the maximum volume back before the volume, so a lower limit can't hold the volume down.
+- `tools/triad_rollback.py` also saves and restores the 5-band EQ (gain, frequency, Q), mono, maximum volume and
+  turn-on volume, and uses the full measured volume table.
+
+## v0.7.0 (2026-12-30)
+- Per room: Max Volume, Turn-on Volume, EQ band frequency and Q, and the hardware group (read only). Per input: gain.
+- All of these except the group are in the snapshot.
+
+## v0.6.0 (2026-12-30)
+- Per room: 5-band EQ gain sliders and a Mono switch.
+
 ## v0.5.0 (2026-10-31)
 - Loudness: one `switch` per room. Amp commands 0x1A (on, also the read) and 0x1B (off), verified on a real 24x24.
   Read with the tone controls, written in control mode only, saved and restored by the snapshot and by `tools/triad_rollback.py`.

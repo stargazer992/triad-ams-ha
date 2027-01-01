@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Standalone snapshot / restore of the amp state (source, volume, mute, bass, treble, balance, loudness). Needs no Home Assistant, only Python 3.
+"""Standalone snapshot / restore of the amp state (source, volume, mute, tone, loudness, 5-band EQ, mono, volume limits). Needs no Home Assistant, only Python 3.
 
     python3 triad_rollback.py snapshot <amp-ip> amp_snapshot.json      (read only)
     python3 triad_rollback.py restore  <amp-ip> amp_snapshot.json      (writes the amp)
@@ -64,6 +64,55 @@ def parse_loudness(reply):
     return m.group(1).lower() == "on" if m else None
 
 
+FREQS = ("20 Hz", "25 Hz", "31.5 Hz", "40 Hz", "50 Hz", "63 Hz", "80 Hz", "100 Hz", "125 Hz", "160 Hz", "200 Hz", "250 Hz",
+         "315 Hz", "400 Hz", "500 Hz", "630 Hz", "800 Hz", "1 kHz", "1.25 kHz", "1.6 kHz", "2 kHz", "2.5 kHz", "3.15 kHz",
+         "4 kHz", "5 kHz", "6.3 kHz", "8 kHz", "10 kHz", "12.5 kHz", "16 kHz", "20 kHz")
+QS = ("0.5", "0.6", "0.7", "0.8", "0.9", "1", "2", "3")
+LIMITS = {"max_volume_db": 0x1F, "turn_on_volume_db": 0x33}
+
+
+def after_colon(reply, out):
+    """The value in 'Get Out[2] Band 1 Gain : 3', or None if the amp answered something else."""
+    m = re.search(rf"Get Out\[{out}\][^:]*:\s*(\S.*)", reply)
+    return m.group(1).strip() if m else None
+
+
+def number(text):
+    m = re.match(r"-?\d+(?:\.\d+)?", text or "")
+    return float(m.group(0)) if m else None
+
+
+def read_extras(host, out):
+    """5-band EQ, mono and volume limits (amps with v0.6.0 / v0.7.0 features)."""
+    mono = after_colon(get(host, 0x10, out), out)
+    return {
+        "eq_gain": [number(after_colon(get(host, 0x25 + b, out), out)) for b in range(5)],
+        "eq_freq": [after_colon(get(host, 0x20 + b, out), out) for b in range(5)],
+        "eq_q": [number(after_colon(get(host, 0x2A + b, out), out)) for b in range(5)],
+        "mono": mono.lower() == "mono" if mono else None,
+        **{name: number(after_colon(get(host, cmd, out), out)) for name, cmd in LIMITS.items()},
+    }
+
+
+def restore_extras(host, out, saved):
+    def put(cmd, value):
+        tx(host, [0xFF, 0x55, 0x04, 0x03, cmd, out - 1, value])
+
+    for b, gain in enumerate(saved.get("eq_gain") or []):
+        if gain is not None:
+            put(0x25 + b, max(0, min(0x30, round(0x18 + 2 * gain))))
+    for b, freq in enumerate(saved.get("eq_freq") or []):
+        if freq in FREQS:
+            put(0x20 + b, FREQS.index(freq))
+    for b, q in enumerate(saved.get("eq_q") or []):
+        if q is not None and f"{q:g}" in QS:
+            put(0x2A + b, QS.index(f"{q:g}"))
+    if saved.get("mono") is not None:
+        put(0x11 if saved["mono"] else 0x10, 1 if saved["mono"] else 0)
+    if saved.get("turn_on_volume_db") is not None:
+        put(LIMITS["turn_on_volume_db"], db_to_value(saved["turn_on_volume_db"]))
+
+
 def snapshot(host, path):
     data = {}
     for out in OUTPUTS:
@@ -78,13 +127,28 @@ def snapshot(host, path):
             "muted": "mute" in mute.lower() and "unmute" not in mute.lower(),
             **{kind: parse_tone(kind, get(host, cmd, out)) for kind, cmd in TONE.items()},
             "loudness": parse_loudness(get(host, 0x1A, out)),
+            **read_extras(host, out),
         }
     json.dump(data, open(path, "w"), indent=2)
     print(f"saved {len(data)} outputs to {path}")
 
 
 # measured curve (value -> dB); kept in step with custom_components/triad_ams/protocol.py
-POINTS = [(0, -108.5), (8, -61.0), (16, -47.7), (32, -34.0), (48, -22.5), (64, -13.1), (72, -9.3), (80, -6.0), (88, -3.3), (96, -1.1), (100, 0.0)]
+POINTS = [
+    (0, -108.5), (1, -100.3), (2, -92.7), (3, -85.8), (4, -79.5), (5, -73.9), (6, -69.0), (7, -64.6),
+    (8, -61.0), (9, -58.0), (10, -55.6), (11, -53.9), (12, -52.0), (13, -50.5), (14, -49.6), (15, -48.7),
+    (16, -47.7), (17, -46.8), (18, -45.9), (19, -45.0), (20, -44.1), (21, -43.2), (22, -42.3), (23, -41.4),
+    (24, -40.6), (25, -39.7), (26, -38.9), (27, -38.0), (28, -37.2), (29, -36.4), (30, -35.6), (31, -34.8),
+    (32, -34.0), (33, -33.2), (34, -32.4), (35, -31.7), (36, -30.9), (37, -30.2), (38, -29.4), (39, -28.7),
+    (40, -28.0), (41, -27.2), (42, -26.5), (43, -25.8), (44, -25.1), (45, -24.5), (46, -23.8), (47, -23.1),
+    (48, -22.5), (49, -21.8), (50, -21.2), (51, -20.5), (52, -19.9), (53, -19.3), (54, -18.7), (55, -18.1),
+    (56, -17.5), (57, -16.9), (58, -16.4), (59, -15.8), (60, -15.3), (61, -14.7), (62, -14.2), (63, -13.7),
+    (64, -13.1), (65, -12.6), (66, -12.1), (67, -11.6), (68, -11.1), (69, -10.7), (70, -10.2), (71, -9.7),
+    (72, -9.3), (73, -8.9), (74, -8.4), (75, -8.0), (76, -7.6), (77, -7.2), (78, -6.8), (79, -6.4),
+    (80, -6.0), (81, -5.6), (82, -5.3), (83, -4.9), (84, -4.6), (85, -4.2), (86, -3.9), (87, -3.6),
+    (88, -3.3), (89, -3.0), (90, -2.7), (91, -2.4), (92, -2.1), (93, -1.8), (94, -1.6), (95, -1.3),
+    (96, -1.1), (97, -0.9), (98, -0.6), (99, -0.4), (100, 0.0),
+]
 
 
 def db_to_value(db):
@@ -123,6 +187,8 @@ def restore(host, path):
     data = json.load(open(path))
     for key, saved in data.items():
         out = int(key)
+        if saved.get("max_volume_db") is not None:           # first: a lower limit could hold the volume down
+            tx(host, [0xFF, 0x55, 0x04, 0x03, LIMITS["max_volume_db"], out - 1, db_to_value(saved["max_volume_db"])])
         if saved["volume_db"] is not None:
             seek_volume(host, out, saved["volume_db"])
         if saved["muted"]:
@@ -134,6 +200,7 @@ def restore(host, path):
                 set_tone(host, out, kind, saved[kind])
         if saved.get("loudness") is not None:
             tx(host, [0xFF, 0x55, 0x04, 0x03, 0x1A if saved["loudness"] else 0x1B, out - 1, 1 if saved["loudness"] else 0])
+        restore_extras(host, out, saved)
         print("restored output", out)
 
 

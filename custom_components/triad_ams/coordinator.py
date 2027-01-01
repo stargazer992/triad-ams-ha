@@ -140,14 +140,20 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
 
     # ---------- polling ----------
     async def _async_update_data(self) -> dict[int, OutputState]:
+        states = await self._read_states()
+        if await self._poll_eq():
+            # The settings read takes seconds and lets writes through between its parts. The states read before
+            # it may be older than what those writes already published, so read them again instead of undoing it.
+            states = await self._read_states()
+        return states
+
+    async def _read_states(self) -> dict[int, OutputState]:
         try:
             fresh = await self.client.read_outputs(sorted(self.outputs))
         except TriadError as err:
             self._note_error("poll", err)
             raise UpdateFailed(str(err)) from err
-        states = self._merge(fresh, {})
-        await self._poll_eq()
-        return states
+        return self._merge(fresh, {})
 
     def _merge(self, fresh: dict[int, OutputState], data: dict[int, OutputState]) -> dict[int, OutputState]:
         """Fold fresh reads into data. A field the amp did not answer keeps its last known value; an output
@@ -170,89 +176,55 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
             self._remember(out, state)
         return data
 
-    async def _poll_eq(self, force: bool = False) -> None:
-        """Read tone settings when due. Never fails the main poll: on error keep the last known values."""
+    async def _poll_eq(self) -> bool:
+        """Read tone and the other settings when due; True if it did. Never fails the main poll: on error keep the
+        last known values.
+
+        Each part is stored right after its own read, with no await in between. A value written by the user while
+        a later part is being read is therefore never overwritten by an older reading.
+        """
         now = time.monotonic()
-        if not force and now < self._eq_next:
-            return
+        if now < self._eq_next:
+            return False
         outputs = sorted(self.outputs)
+        where = "tone"
         try:
-            fresh = await self.client.read_eq(outputs)
-            loud = await self.client.read_loudness(outputs)
-        except TriadError as err:
-            _LOGGER.debug("Tone read failed, keeping last values: %s", err)
-            self._note_error("tone", err)
-            self._eq_next = now + EQ_RETRY_SECONDS             # try again soon, not on every poll
-            return
-        for out, kinds in fresh.items():
-            merged = dict(self.eq.get(out, {}))
-            for kind, value in kinds.items():
-                if value is not None:
-                    merged[kind] = value
-                else:
-                    merged.setdefault(kind, None)
-            self.eq[out] = merged
-        for out, value in loud.items():
-            if value is not None or out not in self.loudness:
-                self.loudness[out] = value
-        try:
-            peq = await self.client.read_peq(outputs)
-            mono = await self.client.read_mono(outputs)
-        except TriadError as err:
-            _LOGGER.debug("PEQ/mono read failed, keeping last values: %s", err)
-            self._note_error("peq_mono", err)
-            self._eq_next = now + EQ_RETRY_SECONDS
-            return
-        for out, kinds in peq.items():
-            merged = dict(self.peq.get(out, {}))
-            for kind, value in kinds.items():
-                if value is not None:
-                    merged[kind] = value
-                else:
-                    merged.setdefault(kind, None)
-            self.peq[out] = merged
-        for out, value in mono.items():
-            if value is not None or out not in self.mono:
-                self.mono[out] = value
-        try:
+            self._store_kinds(self.eq, await self.client.read_eq(outputs))
+            self._store_values(self.loudness, await self.client.read_loudness(outputs))
+            where = "peq_mono"
+            self._store_kinds(self.peq, await self.client.read_peq(outputs))
+            self._store_values(self.mono, await self.client.read_mono(outputs))
+            where = "extended"
             freqs, qs = await self.client.read_peq_config(outputs)
+            self._store_kinds(self.peq_freq, freqs)
+            self._store_kinds(self.peq_q, qs)
             max_vol, turn_on = await self.client.read_limits(outputs)
-            groups = await self.client.read_groups(outputs)
-            in_gains = await self.client.read_input_gains(sorted(self.inputs))
+            self._store_values(self.max_volume, max_vol)
+            self._store_values(self.turn_on_volume, turn_on)
+            self._store_values(self.groups, await self.client.read_groups(outputs))
+            self._store_values(self.input_gains, await self.client.read_input_gains(sorted(self.inputs)))
         except TriadError as err:
-            _LOGGER.debug("Extended settings read failed, keeping last values: %s", err)
-            self._note_error("extended", err)
-            self._eq_next = now + EQ_RETRY_SECONDS
-            return
-        for out, kinds in freqs.items():
-            merged = dict(self.peq_freq.get(out, {}))
-            for kind, value in kinds.items():
-                if value is not None:
-                    merged[kind] = value
-                else:
-                    merged.setdefault(kind, None)
-            self.peq_freq[out] = merged
-        for out, kinds in qs.items():
-            merged = dict(self.peq_q.get(out, {}))
-            for kind, value in kinds.items():
-                if value is not None:
-                    merged[kind] = value
-                else:
-                    merged.setdefault(kind, None)
-            self.peq_q[out] = merged
-        for out, value in max_vol.items():
-            if value is not None or out not in self.max_volume:
-                self.max_volume[out] = value
-        for out, value in turn_on.items():
-            if value is not None or out not in self.turn_on_volume:
-                self.turn_on_volume[out] = value
-        for out, value in groups.items():
-            if value is not None or out not in self.groups:
-                self.groups[out] = value
-        for inp, value in in_gains.items():
-            if value is not None or inp not in self.input_gains:
-                self.input_gains[inp] = value
+            _LOGGER.debug("Settings read failed (%s), keeping last values: %s", where, err)
+            self._note_error(where, err)
+            self._eq_next = now + EQ_RETRY_SECONDS             # try again soon, not on every poll
+            return True
         self._eq_next = now + EQ_POLL_SECONDS
+        return True
+
+    @staticmethod
+    def _store_kinds(target: dict[int, dict[str, Any]], fresh: dict[int, dict[str, Any]]) -> None:
+        """Fold {output: {kind: value}} into target. A value the amp did not answer keeps its last known one."""
+        for out, kinds in fresh.items():
+            merged = target.setdefault(out, {})
+            for kind, value in kinds.items():
+                if value is not None or kind not in merged:
+                    merged[kind] = value
+
+    @staticmethod
+    def _store_values(target: dict[int, Any], fresh: dict[int, Any]) -> None:
+        for key, value in fresh.items():
+            if value is not None or key not in target:
+                target[key] = value
 
     def _remember(self, out: int, state: OutputState) -> None:
         if state.source is not None:
@@ -508,6 +480,10 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
         if not snap:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="no_snapshot")
         outputs = sorted(int(key) for key in snap if key.isdigit())
+        caps = {out: int(snap[str(out)]["max_volume"]) for out in outputs if snap[str(out)].get("max_volume") is not None}
+        if caps:                                              # limits first: a lower one now on the amp could hold the volume down
+            await self._write([protocol.max_volume_set_frame(out, cap) for out, cap in caps.items()])
+            self.max_volume.update(caps)
         for out in outputs:                                   # volume first: setting a volume also clears mute
             saved = snap[str(out)]
             if saved.get("volume_db") is not None:
@@ -542,10 +518,6 @@ class TriadCoordinator(DataUpdateCoordinator[dict[int, OutputState]]):
             if saved.get("mono") is not None:
                 frames.append(protocol.mono_frame(out, bool(saved["mono"])))
                 self.mono[out] = bool(saved["mono"])
-            if saved.get("max_volume") is not None:
-                mv = int(saved["max_volume"])
-                frames.append(protocol.max_volume_set_frame(out, mv))
-                self.max_volume[out] = mv
             if saved.get("turn_on_volume") is not None:
                 tv = int(saved["turn_on_volume"])
                 frames.append(protocol.turn_on_volume_set_frame(out, tv))

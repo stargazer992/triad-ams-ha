@@ -7,7 +7,7 @@ Home Assistant media player with on/off, volume, mute, source and grouping, plus
 streamer (for example a WiiM) on an amp input feeds the matrix and Home Assistant routes it to rooms, so the house can
 run without Control4. A new install is read only until you take control.
 
-Current version: **v0.5.0**. What changed in each release: [CHANGELOG.md](CHANGELOG.md).
+Current version: **v0.7.1**. What changed in each release: [CHANGELOG.md](CHANGELOG.md).
 
 Other documents:
 
@@ -93,6 +93,15 @@ Each room is a device named after the room (under the amp device). Entity ids co
 | `number.<room>_treble` | number (config) | Treble -12..+12 dB |
 | `number.<room>_balance` | number (config) | Balance -12 (left) .. 0 (centre) .. +12 (right) |
 | `switch.<room>_loudness` | switch (config) | The amp's loudness on/off for that output |
+| `switch.<room>_mono` | switch (config) | Mono (on) or stereo (off) |
+| `number.<room>_eq_63_hz` ... `_eq_20_khz` | number (config) | Gain of the five EQ bands, -12..+12 dB. Named after each band's default frequency |
+| `select.<room>_eq_band_1_frequency` ... `_5_` | select (config) | Centre frequency of each EQ band, 20 Hz to 20 kHz |
+| `select.<room>_eq_band_1_q` ... `_5_` | select (config) | Width (Q) of each EQ band |
+| `number.<room>_max_volume` | number (config) | The amp's volume limit for that output, 0-100 |
+| `number.<room>_turn_on_volume` | number (config) | The amp's own turn-on volume, 0-100 |
+| `sensor.<room>_hardware_group` | sensor (diagnostic) | The group set on the amp, read only |
+
+The amp device also has one gain number (0..+12 dB) per configured input.
 
 Media player attributes besides the standard ones:
 
@@ -104,7 +113,7 @@ Media player attributes besides the standard ones:
 | `mode` | `monitor` or `control` |
 | `linked_player` | The Home Assistant player feeding its input (only when linked under Now playing) |
 
-Bass, treble, balance and loudness are read at startup and every 5 minutes (they rarely change), and after a failed
+All settings (everything except the media player) are read at startup and every 5 minutes (they rarely change), and after a failed
 read again after 60 s. A failed tone read never makes the room players unavailable. A slider or switch change shows at
 once and is written in control mode only.
 
@@ -149,7 +158,7 @@ every Triad AMS entry.
 
 | Service | Mode | What it does |
 |---|---|---|
-| `triad_ams.snapshot` | any (read only) | Saves source, volume (exact dB), mute, bass, treble, balance and loudness of every configured room |
+| `triad_ams.snapshot` | any (read only) | Saves source, volume (exact dB), mute, tone, loudness, 5-band EQ, mono and volume limits of every configured room, and the input gains |
 | `triad_ams.restore_snapshot` | control | Puts every room back as saved; steps each volume until the amp reports the saved dB |
 | `triad_ams.all_off` | control | Every configured room to Audio Off |
 | `triad_ams.party` | control | Every configured room to one `input` (1-24), optional `volume` (0-1), in one session |
@@ -196,15 +205,15 @@ Plain Python 3 scripts in `tools/`, run from any computer on the amp's network. 
 | Script | Writes? | Use |
 |---|---|---|
 | `triad_probe.py <amp-ip>` | no | Reads every output the way the integration polls; checks the amp's behaviour |
-| `triad_rollback.py snapshot <amp-ip> file.json` | no | Saves source, volume, mute, bass, treble, balance, loudness of all 24 outputs |
-| `triad_rollback.py restore <amp-ip> file.json` | yes | Puts the amp back from that file (older files without tone/loudness leave those alone) |
+| `triad_rollback.py snapshot <amp-ip> file.json` | no | Saves source, volume, mute, tone, loudness, 5-band EQ, mono and volume limits of all 24 outputs |
+| `triad_rollback.py restore <amp-ip> file.json` | yes | Puts the amp back from that file (settings an older file doesn't have are left alone) |
 | `triad_volume_scan.py <amp-ip> <output>` | yes, one output | Measures value -> dB on one **idle** output and returns it to Audio Off, volume 0 |
 
 ## How it talks to the amp
 - TCP port 52000. Frames start `FF 55`; replies are null-terminated text such as `Get Out[5] Volume : -55.6`.
   Outputs and inputs are 1-based here and 0-based on the wire.
 - The amp has no push, so the integration polls every room's source, volume and mute every refresh interval
-  (default 10 s), and tone/loudness every 5 minutes. A full read of all 24 outputs took about 7 s on the real amp.
+  (default 10 s), and all other settings every 5 minutes. A full read of all 24 outputs took about 7 s on the real amp.
 - Short sessions only, serialised by one lock: connect, send, read, close. A session that loses its connection
   (while sending or reading) is retried once on a fresh one. A reply that names a different output is ignored.
 - After every write it waits 0.25 s and reads the room back.
